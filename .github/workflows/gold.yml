@@ -1,29 +1,51 @@
-name: Gold Alert
+import os
+import json
+import requests
 
-on:
-  schedule:
-    - cron: "*/5 * * * *"
-  workflow_dispatch:
+TOKEN = os.environ["BOT_TOKEN"].strip()
+CHAT = os.environ["CHAT_ID"].strip()
+UP_PCT = 1.0      # هشدار با افزایش ۱ درصد
+DOWN_PCT = 1.0    # هشدار با کاهش ۱ درصد
+STATE = "state.json"
 
-permissions:
-  contents: write
 
-jobs:
-  check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install requests
-      - run: python bot.py
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-      - name: Save state
-        run: |
-          git config user.name "bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add state.json
-          git diff --staged --quiet || (git commit -m "update state" && git push)
+def get_price():
+    r = requests.get("https://api.gold-api.com/price/XAU", timeout=20)
+    r.raise_for_status()
+    return float(r.json()["price"])
+
+
+def send(text):
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    r = requests.post(url, json={"chat_id": CHAT, "text": text}, timeout=20)
+    print("Telegram status:", r.status_code)
+    if not r.ok:
+        print("Telegram error:", r.json().get("description"))
+        r.raise_for_status()
+
+
+def save(price):
+    with open(STATE, "w") as f:
+        json.dump({"base": price}, f)
+
+
+def main():
+    price = get_price()
+    manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    if not os.path.exists(STATE):
+        save(price)
+        send(f"ربات فعال شد ✅\nقیمت مبنا: {price:,.2f}")
+        return
+    base = json.load(open(STATE))["base"]
+    change = (price - base) / base * 100
+    if manual:
+        send(f"✅ ربات فعال است\nمبنا: {base:,.2f}\nفعلی: {price:,.2f}\nتغییر: {change:+.2f}٪")
+    if change >= UP_PCT:
+        send(f"📈 افزایش {change:.2f}٪\nمبنا: {base:,.2f}\nفعلی: {price:,.2f}")
+        save(price)
+    elif change <= -DOWN_PCT:
+        send(f"📉 کاهش {abs(change):.2f}٪\nمبنا: {base:,.2f}\nفعلی: {price:,.2f}")
+        save(price)
+
+
+main()
